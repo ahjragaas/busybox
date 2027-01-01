@@ -79,14 +79,14 @@
 //usage:	)
 //usage:     "\n	-h HOME		Home directory (default .)"
 //usage:     "\n	-I INDEX	Index file for directories (default index.html)"
-//usage:     "\n	-N MAX		Max connections (default: as many as ulimit -n allows)"
+//usage:     "\n	-N MAX		Max connections (default: as ulimit -n allows)"
 //usage:     "\n	-T SEC		Network timeout (default 30)"
 //usage:     "\n	-k SEC		Timeout between requests (default 20, 0: single request per connect)"
 //usage:     "\n	-A SEC		TCP keepalive probe interval (default: off)"
 //usage:     "\n	-t SEC		CGI timeout: sends ALRM, overrides -T for CGIs (default 60, 0: off)"
-//usage:     "\n	-n NUM[:[SEC][:/PREFIX]]	Max NUM concurrent CGIs (default no limit)"
-//usage:     "\n					SEC: CGI timeout"
-//usage:     "\n					longest PREFIX match wins (50, 3:30:/cgi-bin/cgit)"
+//usage:     "\n	-n NUM[:[tSEC:]/PREFIX]	Max NUM concurrent CGIs (default no limit)"
+//usage:     "\n				SEC: CGI timeout"
+//usage:     "\n				/PREFIX: which CGIs this applies to"
 //usage:     "\n	-x PREFIX	CGI URL prefix (default /cgi-bin)"
 //usage:	IF_LONG_OPTS(
 //usage:     "\n	--workers N	Worker processes (default: number of CPUs)"
@@ -3030,10 +3030,10 @@ int uhttpd_main(int argc UNUSED_PARAM, char **argv)
 		unsigned n = 0;
 		llist_t *l = cgi_limits_list;
 
-		while (l) {
+		do {
 			n++;
 			l = l->link;
-		}
+		} while (l);
 		G.n_cgi_limits = n;
 		G.cgi_counts = mmap(NULL, n * sizeof(G.cgi_counts[0]),
 				PROT_READ | PROT_WRITE,
@@ -3050,26 +3050,26 @@ int uhttpd_main(int argc UNUSED_PARAM, char **argv)
 			spec->l_prefix = "";
 			spec->l_limit = xatou_range(s, 0, 1024 * 1024); // keep things sane (not close to signed overflow)
 			//^^^ if 0, matching CGIs are always refused
-			if (p) { // -n LIMIT:
+			if (p) { // -n LIMIT:...
 				*p++ = ':';
-				s = p;
-				p = strchr(s, ':');
-				if (p)
-					*p = '\0';
-				if (*s) { // -n LIMIT:SEC
-					spec->l_timeout_sec = xatoi_positive(s);
+				if (*p == 't') { // -n LIMIT:t...]
+					s = p;
+					p = strchr(p, ':');
+					if (!p)
+						bb_show_usage();
+					// -n LIMIT:tSEC:...]
+					*p++ = '\0';
+					spec->l_timeout_sec = xatoi_positive(s + 1);
 					if (spec->l_timeout_sec > IOLOOP_TIMER_MAX_SEC)
 						spec->l_timeout_sec = IOLOOP_TIMER_MAX_SEC;
-				} // else: -n LIMIT::PREFIX, ->t_sec=0 ("use -t SEC")
-				if (p) { // parse PREFIX
-					*p++ = ':';
-					if (*p != '/') // script names must start with '/'
-						bb_error_msg_and_die("-n PREFIX must start with '/'");
-					spec->l_prefix = p;
+				}
+				if (*p != '/')
+					bb_show_usage();
+				p[-1] = ':';
+				spec->l_prefix = p;
 //not safe against 2Gb+ long option. Probably not possible on Linux
-					spec->l_pfx_len = strlen(p);
-				} // else: -n LIMIT:[SEC] ->prefix is ""
-			} // else: -n LIMIT, ->t_sec=0, ->prefix=""
+				spec->l_pfx_len = strlen(p);
+			} // else: -n LIMIT: ->t_sec=0, ->prefix=""
 
 			if (spec->l_timeout_sec == 0)
 				spec->l_timeout_sec = G.cgi_timeout_sec;
