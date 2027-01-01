@@ -432,6 +432,8 @@ struct globals {
 	// Server key/cert loaded once (-C/-K), shared by all workers
 	struct tls_server_ctx *server_ctx;
 #endif
+	unsigned last_date_mono;
+	char last_date_str[sizeof("Date: \r\n") + HTTP_DATE_BUFSIZE];
 	// CGI environ construction (see ENVBUF_SIZE):
 	// [constructed strings]...[envp[] pointer array][NULL]
 	char **envp; // worst-case base of the slot array
@@ -649,6 +651,22 @@ static char *format_http_date(char *buf, const char *fmt, time_t t)
 	return buf + n;
 }
 
+static char *format_cur_http_date(char *p, unsigned mono_sec)
+{
+	char *end;
+	// Reuse current second's formatted date when possible
+	if (G.last_date_mono == mono_sec)
+		return stpcpy(p, G.last_date_str);
+
+	G.last_date_mono = mono_sec;
+	// time, gmtime, strftime... this is a bit expensive
+	end = format_http_date(G.last_date_str, Date_DATEFMT, time(NULL));
+	*end++ = '\r';
+	*end++ = '\n';
+	*end = '\0';
+	return stpcpy(p, G.last_date_str);
+}
+
 // Fill xbuf[0..) with response headers, switch to CS_SEND_HDRS:
 // stop reading requests, start sending.
 // If c->f21.read_fd >= 0, body is sent from it after headers.
@@ -676,6 +694,8 @@ static void set_up_response_in_xbuf(http_conn_t *c, unsigned status, const char 
 #endif
 	p = c->xbuf + 8 + 4 + 3;
 
+	c->response_start_sec = monotonic_sec();
+
 	// 401 needs WWW-Authenticate
 	// 405 needs Allow
 	// 407 needs Proxy-Authenticate
@@ -685,9 +705,7 @@ static void set_up_response_in_xbuf(http_conn_t *c, unsigned status, const char 
 		goto add_extra; // 416: needs to show "Content-Range:" (it is in extra_hdr)
 	if (status < 0x40000-0x20000) { // skip "Date:", etc, generation for errors
 		// Date: response time (clients compute ages from it)
-		p = format_http_date(p, Date_DATEFMT, time(NULL)); // slow...
-		*p++ = '\r';
-		*p++ = '\n';
+		p = format_cur_http_date(p, c->response_start_sec);
 		// Content-Type: how to interpret the body (omitted if unknown)
 		if (mime)
 			p += sprintf(p, "Content-Type: %s\r\n", mime);
@@ -709,7 +727,6 @@ static void set_up_response_in_xbuf(http_conn_t *c, unsigned status, const char 
 		bb_error_msg("R:'%.*s'", (int)c->xlen, c->xbuf);
 	c->xsent = 0;
 	c->state = CS_SEND_HDRS;
-	c->response_start_sec = monotonic_sec();
 	c->response_sent = 0;
 	// (Polling is set by http_send_to_net())
 }
