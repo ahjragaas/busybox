@@ -662,9 +662,18 @@ static void set_up_response_in_xbuf(http_conn_t *c, unsigned status, const char 
 	STORE_ALIGNED64_STR(c->xbuf, "HTTP/1.1");
 	// status 431 is encoded as 0x40301-0x20000
 	v32 = status + 0x20323030; // " 200"
+#if LONG_MAX == 0x7fffffff
 	*(uint32_t*)(c->xbuf + 8) = SWAP_BE32(v32);
 	// space after code is mandatory: the syntax is "HTTP/1.1 404 [Not Found]"
 	STORE_ALIGNED32_STR(c->xbuf + 8 + 4, " \r\n");
+#else
+	{
+		uint64_t v64 = PACK64_LITERAL_STR("\0\0\0\0 \r\n");
+		v32 = SWAP_BE32(v32);
+		v64 |= ((uint64_t)v32) << (32 * BB_BIG_ENDIAN);
+		*(uint64_t*)(c->xbuf + 8) = v64;
+	}
+#endif
 	p = c->xbuf + 8 + 4 + 3;
 
 	// 401 needs WWW-Authenticate
