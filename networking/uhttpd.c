@@ -92,73 +92,72 @@
 //usage:     "\n	--workers N	Worker processes (default: number of CPUs)"
 //usage:	)
 
-/* Event loop (libbb/ioloop.c).
- * "GET/HEAD <url> HTTP/1.x" for static files under HOME; any method
- * for CGI scripts under -x PREFIX (default /cgi-bin).
- * HTTP/1.1 persistent connections and pipelining; HTTP/1.0 always closes.
- * Static bodies are sent with sendfile().
- *
- * CGI
- *
- * The CGI runs with pipes for stdin/stdout. The same conn relays both
- * directions in the event loop (no extra processes): f12 pumps
- * socket -> CGI stdin, f21 pumps CGI stdout -> socket.
- * Request bodies are forwarded with backpressure; "Expect: 100-continue"
- * gets an interim response.
- * CGI's header block is scanned for "Status:" (we generate the status
- * line from it), "Location:" (without "Status:": we send 302),
- * "Content-Length:" (lets the conn stay persistent), "Connection:"
- * (relayed as-is, inhibits ours). Output starting with "HTTP/" (nph-
- * scripts) is passed verbatim. A CGI which produces no headers gets 502.
- * Without "Content-Length:" the response ends at stdout EOF
- * ("Connection: close"): no chunked encoding yet.
- * Completion is stdout EOF. The server never tracks or signals CGI
- * processes: SIGCHLD is SIG_IGN'd in workers (the kernel auto-reaps),
- * so there are no zombies and no pid-reuse races. The -t SECS timeout
- * is alarm() set in the CGI before exec: a hung CGI dies of SIGALRM.
- * (A CGI's own alarm() call replaces it: presumably it has its own
- * timeout logic then. While a pipe to the CGI (or a background
- * grandchild holding its stdout) is open, the conn's no-progress
- * deadline is max(-T, -t); it reverts to plain -T once only the
- * CGI's buffered output remains.)
- *
- * Robustness
- *
- * Even though the design is geared towards simplicity, it is meant to
- * survive in a mildly adversarial environment:
- * - no request bodies are read: requests that have one
- *   (Content-Length/Transfer-Encoding) get the response and then the
- *   connection is closed, so the body is never parsed as a request;
- * - URL path is canonicalized ("//", "/./", "/../" resolved, also when
- *   encoded as "%2e"). ".." above the root, encoded "/" and control chars
- *   ("%2F", "%00".."%1F", "%7F") are rejected;
- * - files are opened with O_NONBLOCK (opening a FIFO does not block us),
- *   only regular files are served;
- * - every connection has an idle timeout, aborted with RST on expiry
- *   (unless it is an idle conn);
- * - TCP_USER_TIMEOUT (= -T): the kernel gives up on unacknowledged data
- *   (also of closed, orphan sockets) instead of retrying for ~15 minutes;
- * - TCP_NOTSENT_LOWAT: a slow or non-reading client can't make
- *   the kernel queue megabytes of unsent response data;
- * - connection limit (-N, also running out of fds): instead of refusing
- *   newcomers, evict idle conns, then conns slow at sending headers,
- *   then downloads slower than a minimum rate;
- * - absolute limits (e.g. on total header time) are not needed: an attack
- *   which doesn't exhaust the limit does not prevent serving others;
- * - accept() failing with ENFILE etc does not cause a busy loop.
- * - xmalloc: we accept the possibility of dying on malloc failure
- *   (many libbb functions can do this too).
- *   If workers > 1, the OOMed worker is replaced by a fresh one by
- *   the main waitpid() loop.
- *
- * Directories without an index file get a generated listing:
- * a forked child writes it to a pipe, the conn relays it like a
- * CGI's stdout (uhttpd_dirlist.c, #included).
- *
- * TODO (in rough order): chunked responses (keep-alive for CGIs without Content-Length),
- * -i .ext=path interpreters, splice() CGI stdout -> socket,
- * -P cipher allowlist and -q redirect (see the OpenWRT matrix above).
- */
+// Event loop (libbb/ioloop.c).
+// "GET/HEAD <url> HTTP/1.x" for static files under HOME; any method
+// for CGI scripts under -x PREFIX (default /cgi-bin).
+// HTTP/1.1 persistent connections and pipelining; HTTP/1.0 always closes.
+// Static bodies are sent with sendfile().
+//
+// CGI
+//
+// The CGI runs with pipes for stdin/stdout. The same conn relays both
+// directions in the event loop (no extra processes): f12 pumps
+// socket -> CGI stdin, f21 pumps CGI stdout -> socket.
+// Request bodies are forwarded with backpressure; "Expect: 100-continue"
+// gets an interim response.
+// CGI's header block is scanned for "Status:" (we generate the status
+// line from it), "Location:" (without "Status:": we send 302),
+// "Content-Length:" (lets the conn stay persistent), "Connection:"
+// (relayed as-is, inhibits ours). Output starting with "HTTP/" (nph-
+// scripts) is passed verbatim. A CGI which produces no headers gets 502.
+// Without "Content-Length:" the response ends at stdout EOF
+// ("Connection: close"): no chunked encoding yet.
+// Completion is stdout EOF. The server never tracks or signals CGI
+// processes: SIGCHLD is SIG_IGN'd in workers (the kernel auto-reaps),
+// so there are no zombies and no pid-reuse races. The -t SECS timeout
+// is alarm() set in the CGI before exec: a hung CGI dies of SIGALRM.
+// (A CGI's own alarm() call replaces it: presumably it has its own
+// timeout logic then. While a pipe to the CGI (or a background
+// grandchild holding its stdout) is open, the conn's no-progress
+// deadline is max(-T, -t); it reverts to plain -T once only the
+// CGI's buffered output remains.)
+//
+// Robustness
+//
+// Even though the design is geared towards simplicity, it is meant to
+// survive in a mildly adversarial environment:
+// - no request bodies are read: requests that have one
+//   (Content-Length/Transfer-Encoding) get the response and then the
+//   connection is closed, so the body is never parsed as a request;
+// - URL path is canonicalized ("//", "/./", "/../" resolved, also when
+//   encoded as "%2e"). ".." above the root, encoded "/" and control chars
+//   ("%2F", "%00".."%1F", "%7F") are rejected;
+// - files are opened with O_NONBLOCK (opening a FIFO does not block us),
+//   only regular files are served;
+// - every connection has an idle timeout, aborted with RST on expiry
+//   (unless it is an idle conn);
+// - TCP_USER_TIMEOUT (= -T): the kernel gives up on unacknowledged data
+//   (also of closed, orphan sockets) instead of retrying for ~15 minutes;
+// - TCP_NOTSENT_LOWAT: a slow or non-reading client can't make
+//   the kernel queue megabytes of unsent response data;
+// - connection limit (-N, also running out of fds): instead of refusing
+//   newcomers, evict idle conns, then conns slow at sending headers,
+//   then downloads slower than a minimum rate;
+// - absolute limits (e.g. on total header time) are not needed: an attack
+//   which doesn't exhaust the limit does not prevent serving others;
+// - accept() failing with ENFILE etc does not cause a busy loop.
+// - xmalloc: we accept the possibility of dying on malloc failure
+//   (many libbb functions can do this too).
+//   If workers > 1, the OOMed worker is replaced by a fresh one by
+//   the main waitpid() loop.
+//
+// Directories without an index file get a generated listing:
+// a forked child writes it to a pipe, the conn relays it like a
+// CGI's stdout (uhttpd_dirlist.c, #included).
+//
+// TODO (in rough order): chunked responses (keep-alive for CGIs without Content-Length),
+// -i .ext=path interpreters, splice() CGI stdout -> socket,
+// -P cipher allowlist and -q redirect (see the OpenWRT matrix above).
 #include "libbb.h"
 #include <netinet/tcp.h>
 #include <linux/sockios.h> // SIOCOUTQ
@@ -298,13 +297,13 @@ enum {
 	// even with tiny TCP_NOTSENT_LOWAT values (1k), where the cost
 	// of extra wakeups should be most visible: it was even ~6% faster
 	// than without the limit (fewer spurious tail loss probe retransmits?
-	// not exceeding L2 cache size? (512k per core on the test CPU):
+	// not exceeding L2 cache size? (512kb L2 per core on the test CPU):
 	// 4k..256k: 20.4 GB/s, 512k: 20.0, 1M: 19.7, no limit: 19.2).
 	// 128k: modest, and fewer refills on real (high RTT) links.
 	KERNEL_WRITE_BUFSIZE = 128 * 1024,
 	LOWAT_SIZE = KERNEL_WRITE_BUFSIZE,
 	// sendfile chunk size.
-	//SENDFILE_SIZE = KERNEL_WRITE_BUFSIZE,
+	//SENDFILE_SIZE = 128 * 1024,
 	//^^^ 128K was ~5% slower than 1M in loopback testing
 	SENDFILE_SIZE = 1024 * 1024,
 
@@ -433,7 +432,6 @@ struct globals {
 	// Server key/cert loaded once (-C/-K), shared by all workers
 	struct tls_server_ctx *server_ctx;
 #endif
-
 	// CGI environ construction (see ENVBUF_SIZE):
 	// [constructed strings]...[envp[] pointer array][NULL]
 	char **envp; // worst-case base of the slot array
@@ -844,17 +842,17 @@ static int url_is_cgi(const char *url)
 // Set polling for a conn running a CGI, from its current state
 static int cgi_set_polling_return_0(http_conn_t *c)
 {
-	/* Request body: socket -> CGI stdin. Stop reading when rdbuf[]
-	 * is full (CGI is not consuming it: backpressure) or the whole
-	 * body is buffered (content_length_from_peer counts body bytes
-	 * not yet written to the CGI's stdin, rdlen of them are buffered) */
+	// Request body: socket -> CGI stdin. Stop reading when rdbuf[]
+	// is full (CGI is not consuming it: backpressure) or the whole
+	// body is buffered (content_length_from_peer counts body bytes
+	// not yet written to the CGI's stdin, rdlen of them are buffered)
 	ioloop_want_read12(c, c->f12.read_fd >= 0
 			&& c->content_length_from_peer > (off_t)c->rdlen
 			&& c->rdlen < sizeof(c->rdbuf));
 	ioloop_want_write12(c, c->f12.write_fd >= 0 && c->rdlen != 0);
-	/* Response: CGI stdout -> socket. Stop reading CGI output while
-	 * its buffer is full (a slow client applies backpressure
-	 * all the way to the CGI) */
+	// Response: CGI stdout -> socket. Stop reading CGI output while
+	// its buffer is full (a slow client applies backpressure
+	// all the way to the CGI)
 	ioloop_want_read21(c, c->f21.read_fd >= 0
 			&& c->xlen < XBUF_SIZE);
 	ioloop_want_write21(c, c->xsent < c->xlen
@@ -1033,14 +1031,13 @@ static int cgi_send_to_net(http_conn_t *c)
 	return close_conn_return_minus_1(c, /*RST:*/ 1); // -1
 }
 
-/* The CGI's header block is at xbuf[XBUF_CGI_OFS .. XBUF_CGI_OFS+hdrlen)
- * (terminated by an empty line), body bytes may already follow it
- * (up to xlen). Build our response head in the reserved xbuf[0..OFS)
- * area (status line from "Status:" or generated, maybe
- * "Connection: close"), remove what must not be relayed to the client,
- * slide the [block|body] flush behind the head,
- * and switch the conn to CS_CGI_SEND. nph output: not touched at all.
- */
+// The CGI's header block is at xbuf[XBUF_CGI_OFS .. XBUF_CGI_OFS+hdrlen)
+// (terminated by an empty line), body bytes may already follow it
+// (up to xlen). Build our response head in the reserved xbuf[0..OFS)
+// area (status line from "Status:" or generated, maybe
+// "Connection: close"), remove what must not be relayed to the client,
+// slide the [block|body] flush behind the head,
+// and switch the conn to CS_CGI_SEND. nph output: not touched at all.
 static void cgi_parse_headers(http_conn_t *c, unsigned hdrlen)
 {
 	char *p, *q;
@@ -1150,10 +1147,10 @@ static void cgi_parse_headers(http_conn_t *c, unsigned hdrlen)
 	c->response_sent = 0;
 }
 
-/* The CGI failed before producing a complete header block.
- * (No buffer freeing: xbuf[] is part of the conn.
- * The collected garbage block is simply abandoned: set_up_*()
- * resets xlen/xsent for the error head and it is never sent) */
+// The CGI failed before producing a complete header block.
+// (No buffer freeing: xbuf[] is part of the conn.
+// The collected garbage block is simply abandoned: set_up_*()
+// resets xlen/xsent for the error head and it is never sent)
 static int cgi_send_BAD_GATEWAY_to_net(http_conn_t *c)
 {
 	c->persistent = 0;
@@ -1190,15 +1187,15 @@ static int cgi_read_stdout(void *this)
 			// Persistent: look for a pipelined next request
 			return http_send_to_net(c); // 0 or -1
 		}
-		/* The rest of the response is still buffered:
-		 * cgi_send_to_net() finishes it, then close_conn_or_switch_to_reading_next_req() */
+		// The rest of the response is still buffered:
+		// cgi_send_to_net() finishes it, then close_conn_or_switch_to_reading_next_req()
 		return cgi_set_polling_return_0(c); // 0
 	}
-	/* HEAD requests: the body (if any) is not relayed - xlen stays
-	 * put, each read simply overwrites the same dead-space spot.
-	 * The read above must still happen: the CGI has to be able to
-	 * finish (not block on its stdout pipe and die of its own -t
-	 * alarm). The EOF branch above completes the response (xsent==xlen) */
+	// HEAD requests: the body (if any) is not relayed - xlen stays
+	// put, each read simply overwrites the same dead-space spot.
+	// The read above must still happen: the CGI has to be able to
+	// finish (not block on its stdout pipe and die of its own -t
+	// alarm). The EOF branch above completes the response (xsent==xlen)
 	if (c->method != METHOD_HEAD)
 		c->xlen += n;
 	refresh_conn_close_deadline(c);
@@ -1224,20 +1221,19 @@ static int cgi_read_stdout(void *this)
 	return cgi_send_to_net(c);
 }
 
-/* Build the environment for a CGI: a copy of ours, plus CGI-specific
- * variables and HTTP_* copies of the request headers (name uppercased,
- * non-alphanumeric chars become '_', "Content-Type" gets no HTTP_ prefix;
- * same as httpd).
- * Built in G.envbuf[]: strings grow from the buffer's start,
- * the envp[] pointer array grows up from its worst-case base
- * at the buffer's end (the belt after the build checks that
- * the strings do not cross into the slot array's reservation -
- * the ENVBUF_SIZE accounting says so). The result is G.envp[],
- * the NULL-terminated pointer array for execve().
- * Nothing is malloc'ed: can't fail.
- * NB: a worker is single-threaded: only one CGI starts at a time,
- * the next one simply overwrites everything.
- */
+// Build the environment for a CGI: a copy of ours, plus CGI-specific
+// variables and HTTP_* copies of the request headers (name uppercased,
+// non-alphanumeric chars become '_', "Content-Type" gets no HTTP_ prefix;
+// same as httpd).
+// Built in G.envbuf[]: strings grow from the buffer's start,
+// the envp[] pointer array grows up from its worst-case base
+// at the buffer's end (the belt after the build checks that
+// the strings do not cross into the slot array's reservation -
+// the ENVBUF_SIZE accounting says so). The result is G.envp[],
+// the NULL-terminated pointer array for execve().
+// Nothing is malloc'ed: can't fail.
+// NB: a worker is single-threaded: only one CGI starts at a time,
+// the next one simply overwrites everything.
 static void cgi_setup_env(http_conn_t *c,
 		const char *script_name, // "/cgi-bin/x.cgi"
 		const char *path_info,   // "foo/bar": no leading '/'
@@ -1585,12 +1581,11 @@ static int cgi_start(http_conn_t *c,
 	return 0;
 }
 
-/* Generate a directory listing: a "mini-CGI" internal to us
- * (old httpd needs /cgi-bin/index.cgi installed and configured
- * for this; we just run the same code ourselves). It rides the
- * CGI machinery _unmodified_: same fork, same pipes (including
- * the stdin one, unused and pointless here), same relay.
- */
+// Generate a directory listing: a "mini-CGI" internal to us
+// (old httpd needs /cgi-bin/index.cgi installed and configured
+// for this; we just run the same code ourselves). It rides the
+// CGI machinery _unmodified_: same fork, same pipes (including
+// the stdin one, unused and pointless here), same relay.
 static int dirlist_start(http_conn_t *c, char *url, int dirfd)
 {
 	int rc = cgi_start(c,
@@ -1603,20 +1598,19 @@ static int dirlist_start(http_conn_t *c, char *url, int dirfd)
 	return rc;
 }
 
-/* Parse a decimal number into *v (if s starts with a digit).
- * Returns pointer past it, or NULL on overflow.
- */
+// Parse a decimal number into *v (if s starts with a digit).
+// Returns pointer past it, or NULL on overflow.
 static const char *parse_off(const char *s, off_t *v)
 {
 	if (isdigit(*s)) {
 		char *end;
 		unsigned long long u;
 
-		/* BB_STRTOOFF sets EINVAL when the number is followed by
-		 * a char other than NUL: that's fine here, the caller
-		 * validates the terminator ("123-456" of a Range header).
-		 * ERANGE is a real error: overflow, or an alphanumeric
-		 * terminator ("123x") */
+		// BB_STRTOOFF sets EINVAL when the number is followed by
+		// a char other than NUL: that's fine here, the caller
+		// validates the terminator ("123-456" of a Range header).
+		// ERANGE is a real error: overflow, or an alphanumeric
+		// terminator ("123x")
 		u = BB_STRTOOFF(s, &end, 10);
 		if (errno == ERANGE || u > OFF_T_MAX)
 			return NULL;
@@ -1626,13 +1620,12 @@ static const char *parse_off(const char *s, off_t *v)
 	return s;
 }
 
-/* Parse value of "Range:" header. We support only a single range:
- * "bytes=FIRST-LAST", "bytes=FIRST-" (*last = -1),
- * "bytes=-SUFFIX" (*first = -1) - this means "last N bytes"
- * (example: fetch last 5K of a web-accessible large log file).
- * Returns 0 if it's not one of these (multiple ranges, bad syntax):
- * then the header is ignored, and the whole file is sent (RFC allows this).
- */
+// Parse value of "Range:" header. We support only a single range:
+// "bytes=FIRST-LAST", "bytes=FIRST-" (*last = -1),
+// "bytes=-SUFFIX" (*first = -1) - this means "last N bytes"
+// (example: fetch last 5K of a web-accessible large log file).
+// Returns 0 if it's not one of these (multiple ranges, bad syntax):
+// then the header is ignored, and the whole file is sent (RFC allows this).
 static int parse_range(const char *s, off_t *first, off_t *last)
 {
 	*first = *last = -1;
@@ -1651,9 +1644,8 @@ static int parse_range(const char *s, off_t *first, off_t *last)
 	return (*first <= *last);
 }
 
-/* Percent-encode decoded URL path (for Location:).
- * Returns end of output, or NULL if it does not fit before end.
- */
+// Percent-encode decoded URL path (for Location:).
+// Returns end of output, or NULL if it does not fit before end.
 static char *encode_path(char *d, char *end, const char *s)
 {
 	while (*s) {
@@ -1669,9 +1661,8 @@ static char *encode_path(char *d, char *end, const char *s)
 	return d;
 }
 
-/* rdbuf[0..reqlen) is a complete request. Parse it, set up the response.
- * Modifies rdbuf[0..reqlen) (caller discards it afterwards).
- */
+// rdbuf[0..reqlen) is a complete request. Parse it, set up the response.
+// Modifies rdbuf[0..reqlen) (caller discards it afterwards).
 static void handle_request(http_conn_t *c, unsigned reqlen)
 {
 	char *next_line;
@@ -1700,11 +1691,11 @@ static void handle_request(http_conn_t *c, unsigned reqlen)
 	// (Fits into xbuf[]'s head area together with other 301 headers)
 	char location[sizeof("Location: ") + 224];
 
-	/* NB: no NUL is planted to terminate the request block:
-	 * find_end_of_headers() guarantees each line ends with '\n'
-	 * (the empty last line included), so strchr in get_line()
-	 * never scan past it. get_line() NUL-terminates each line as
-	 * it consumes it - that's what later string walks step on. */
+	// NB: no NUL is planted to terminate the request block:
+	// find_end_of_headers() guarantees each line ends with '\n'
+	// (the empty last line included), so strchr in get_line()
+	// never scan past it. get_line() NUL-terminates each line as
+	// it consumes it - that's what later string walks step on.
 	c->persistent = 0;
 	c->method = METHOD_UNKNOWN;
 	c->file_ofs = 0;
@@ -1896,25 +1887,25 @@ static void handle_request(http_conn_t *c, unsigned reqlen)
 			return;
 		}
 		if (slash) {
-			/* The path component before the slash is not a directory
-			 * (the walk stopped on it) and not an executable script
-			 * (the stat above): a file, or nothing at all.
-			 * "path/rest" can't name an existing file: return 404 */
+			// The path component before the slash is not a directory
+			// (the walk stopped on it) and not an executable script
+			// (the stat above): a file, or nothing at all.
+			// "path/rest" can't name an existing file: return 404
 			goto not_found;
 		}
-		/* Only directories so far (or nothing): fall through to
-		 * normal file serving (non-executable files under the
-		 * prefix are served as data, Apache compat) */
+		// Only directories so far (or nothing): fall through to
+		// normal file serving (non-executable files under the
+		// prefix are served as data, Apache compat)
 	}
 	if (c->method == METHOD_UNKNOWN) {
-		/* Other methods are only run as CGI, and the URL was not one.
-		 * May have a body we won't read: will close */
+		// Other methods are only run as CGI, and the URL was not one.
+		// May have a body we won't read: will close
 		status = ST_NOT_IMPLEMENTED;
 		goto err_and_drain;
 	}
 	if (c->content_length_from_peer >= 0 || have_transfer_encoding) {
-		/* We don't read bodies of non-CGI requests: close after
-		 * responding, else the body would be parsed as the next request */
+		// We don't read bodies of non-CGI requests: close after
+		// responding, else the body would be parsed as the next request
 		c->persistent = 0;
 		c->drain_net_input = 1;
 	}
@@ -2506,16 +2497,16 @@ static int evict_one(void)
 		if (c->evicted) // one eviction is already pending: wait for it
 			return 1;
 		if (c->state >= CS_CGI_HDRS) {
-			/* CGI conn: not evictable (a script which takes a while
-			 * is not a slow client; the -T timeout still applies) */
+			// CGI conn: not evictable (a script which takes a while
+			// is not a slow client; the -T timeout still applies)
 			continue;
 		}
 		if (c->state != CS_READ_REQ) {
-			/* Sending a response: evictable if too slow.
-			 * Not by bytes we wrote: at first, socket accepts
-			 * hundreds of kbytes even if client reads nothing.
-			 * SIOCOUTQ: bytes not yet acked by (TCP) / not yet
-			 * read by (unix socket) the client */
+			// Sending a response: evictable if too slow.
+			// Not by bytes we wrote: at first, socket accepts
+			// hundreds of kbytes even if client reads nothing.
+			// SIOCOUTQ: bytes not yet acked by (TCP) / not yet
+			// read by (unix socket) the client
 			unsigned age = now_sec - c->response_start_sec;
 			if (age >= EVICT_SEND_MIN_AGE_SEC) {
 				int outq = 0;
@@ -2535,16 +2526,16 @@ static int evict_one(void)
 			continue;
 		}
 		if (c->rdlen == 0) {
-			/* Idle: closing it costs the client nothing, it reconnects.
-			 * Pick the one closest to its timeout */
+			// Idle: closing it costs the client nothing, it reconnects.
+			// Pick the one closest to its timeout
 			if (!victim || (int)(c->f12.deadline_us - victim->f12.deadline_us) < 0)
 				victim = c;
 		} else
 		if (now - c->request_start_us >= EVICT_HDRS_MIN_AGE_MS * 1000) {
-			/* Still sending headers after seconds: likely slowloris.
-			 * Pick the oldest.
-			 * (For pipelined leftover, request_start_us is that of
-			 * the previous request: looks older than it is. Fine) */
+			// Still sending headers after seconds: likely slowloris.
+			// Pick the oldest.
+			// (For pipelined leftover, request_start_us is that of
+			// the previous request: looks older than it is. Fine)
 			if (!slow || (int)(c->request_start_us - slow->request_start_us) < 0)
 				slow = c;
 		}
@@ -2565,9 +2556,9 @@ static int evict_one(void)
 	return 1;
 }
 
-/* Full and nothing to evict: stop polling listening sockets
- * (other workers, if not full, get the connections). Resume when a conn
- * closes, or retry periodically (some conn may become evictable) */
+// Full and nothing to evict: stop polling listening sockets
+// (other workers, if not full, get the connections). Resume when a conn
+// closes, or retry periodically (some conn may become evictable)
 static void pause_all_listening_sockets(void)
 {
 	accept_conn_t *a;
@@ -2791,10 +2782,9 @@ static void run_master(unsigned nworkers)
 }
 #endif
 
-/* Create a listening socket and its accept conn (not polled yet:
- * polling creates the epoll fd, which must happen after fork(),
- * every worker needs its own).
- */
+// Create a listening socket and its accept conn (not polled yet:
+// polling creates the epoll fd, which must happen after fork(),
+// every worker needs its own).
 #if !ENABLE_FEATURE_UHTTPD_HTTPS
 #define listen_on(bind,tmout,ka,tls) \
 	listen_on(bind,tmout,ka)
@@ -2811,51 +2801,46 @@ static void listen_on(const char *bind_addr_or_port, unsigned timeout_sec, unsig
 	else
 		fd = create_and_bind_stream_or_die(bind_addr_or_port, 80);
 
-	/* One listening socket shared by all workers.
-	 * Nonblocking: workers that lose the accept() race get EAGAIN.
-	 * Thundering herd problem: with select(), every worker sleeping
-	 * in it wakes up on each new connection, all but one get EAGAIN
-	 * from accept(). With FEATURE_IOLOOP_EPOLL, ioloop_want_read12(..., 2)
-	 * uses EPOLLEXCLUSIVE: only one worker is woken up.
-	 */
+	// One listening socket shared by all workers.
+	// Nonblocking: workers that lose the accept() race get EAGAIN.
+	// Thundering herd problem: with select(), every worker sleeping
+	// in it wakes up on each new connection, all but one get EAGAIN
+	// from accept(). With FEATURE_IOLOOP_EPOLL, ioloop_want_read12(..., 2)
+	// uses EPOLLEXCLUSIVE: only one worker is woken up.
 //TODO: backlog of 64 might need increasing (bursts of new conns?),
 //but only increase it *after* you have a real-world example where it matters
 //(TcpExtListenOverflows grows in nstat output). Describe the scenario here.
 	xlisten(fd, 64);
 	ndelay_on(fd);
 	close_on_exec_on(fd);
-	/* Don't wake us up until the client sent some data (the request).
-	 * Connections that never send anything are still passed to accept()
-	 * eventually, and then are subject to our idle timeout.
-	 */
+	// Don't wake us up until the client sent some data (the request).
+	// Connections that never send anything are still passed to accept()
+	// eventually, and then are subject to our idle timeout.
 	setsockopt_int(fd, IPPROTO_TCP, TCP_DEFER_ACCEPT, timeout_sec);
-	/* Kill the connection if data we sent stays unacknowledged for -T SEC
-	 * (kernel default: ~15 minutes of retransmits). Our -T timer covers
-	 * the time we own the connection; this also covers orphan sockets:
-	 * after close(), the kernel keeps trying to deliver the rest of the
-	 * response (up to sndbuf size) to a client which may never read it.
-	 * (Accepted sockets inherit it. Also overrides -A keepalive timing)
-	 */
+	// Kill the connection if data we sent stays unacknowledged for -T SEC
+	// (kernel default: ~15 minutes of retransmits). Our -T timer covers
+	// the time we own the connection; this also covers orphan sockets:
+	// after close(), the kernel keeps trying to deliver the rest of the
+	// response (up to sndbuf size) to a client which may never read it.
+	// (Accepted sockets inherit it. Also overrides -A keepalive timing)
 	setsockopt_int(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, timeout_sec * 1000);
 #ifdef TCP_NOTSENT_LOWAT
-	/* Limit *unsent* data queued in the socket. Without it, the send buffer
-	 * of a slow (or non-reading) client grows to the autotuned maximum
-	 * (tcp_wmem[2], typically 4 MB) of kernel memory, mostly data waiting
-	 * to be sent. Why not just cap SO_SNDBUF? It also limits data in flight
-	 * (sent, not yet acked), so it caps throughput at SNDBUF/RTT for far,
-	 * fast clients, and it disables autotuning. TCP_NOTSENT_LOWAT leaves
-	 * in-flight data alone: the socket is writable only while unsent data
-	 * is below the limit. Cost: more wakeups (write a little, wait again).
-	 * (Accepted sockets inherit it)
-	 */
+	// Limit *unsent* data queued in the socket. Without it, the send buffer
+	// of a slow (or non-reading) client grows to the autotuned maximum
+	// (tcp_wmem[2], typically 4 MB) of kernel memory, mostly data waiting
+	// to be sent. Why not just cap SO_SNDBUF? It also limits data in flight
+	// (sent, not yet acked), so it caps throughput at SNDBUF/RTT for far,
+	// fast clients, and it disables autotuning. TCP_NOTSENT_LOWAT leaves
+	// in-flight data alone: the socket is writable only while unsent data
+	// is below the limit. Cost: more wakeups (write a little, wait again).
+	// (Accepted sockets inherit it)
 	setsockopt_int(fd, IPPROTO_TCP, TCP_NOTSENT_LOWAT, LOWAT_SIZE);
 #endif
 	if (tcp_ka_sec) {
-		/* -A: TCP keepalive, same parameters as OpenWRT uhttpd:
-		 * first probe after 1 sec idle, then every SEC, 3 probes.
-		 * Accepted sockets inherit these from the listening socket.
-		 * (Mostly redundant with our -T/-k timeouts, for compat)
-		 */
+		// -A: TCP keepalive, same parameters as OpenWRT uhttpd:
+		// first probe after 1 sec idle, then every SEC, 3 probes.
+		// Accepted sockets inherit these from the listening socket.
+		// (Mostly redundant with our -T/-k timeouts, for compat)
 		setsockopt_1(fd, IPPROTO_TCP, TCP_KEEPIDLE);
 		setsockopt_int(fd, IPPROTO_TCP, TCP_KEEPINTVL, tcp_ka_sec);
 		setsockopt_int(fd, IPPROTO_TCP, TCP_KEEPCNT, 3);

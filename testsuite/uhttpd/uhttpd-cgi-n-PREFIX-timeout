@@ -35,7 +35,7 @@ export PATH="$PWD/bin:$PATH"
 # Startup
 mkdir -p http/cgi-bin
 #strace -tt -s99 -ff -o ustrace.log -D \
-uhttpd -T5 -n 1:2:/cgi-bin/die.cgi \
+uhttpd -T5 -n 1:t2:/cgi-bin/die.cgi \
 	-f -v -h http -p local:uhttpd.socket >uhttpd.log 2>&1 &
 UHPID=$!
 trap 'kill $UHPID 2>/dev/null' EXIT
